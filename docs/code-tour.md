@@ -206,25 +206,40 @@ Chrome으로 `http://10.0.0.1`을 열면 같은 길로 TCP SYN이 가고, 서버
 
 ## 7. 직접 돌려 보기
 
-Git Bash, 저장소 루트 기준이다. Docker 개념은 [docker-guide.md](docker-guide.md)를 본다(5장이 터널 서버의 포트와 인증서 마운트를 설명한다). 수동 확인 시나리오 전체는 [6단계 계획 Task 5](superpowers/plans/2026-11-27-tls-tunnel.md)에 있다.
+PowerShell 기준이다. Docker Desktop을 먼저 켜 둔다. Docker 개념은 [docker-guide.md](docker-guide.md)를 본다(5장이 터널 서버의 포트와 인증서 마운트를 설명한다). 수동 확인 시나리오 전체는 [6단계 계획 Task 5](superpowers/plans/2026-11-27-tls-tunnel.md)에 있다.
 
-```bash
+> **순서 주의: 서버를 에뮬레이터보다 먼저 띄운다.** 에뮬레이터 `emulator-5554`는 호스트의 5555 포트를 adb용으로 쓴다. 에뮬레이터가 먼저 떠 있으면 서버의 `-p 127.0.0.1:5555:5555`가 `ports are not available ... bind` 에러로 실패한다. 이미 에뮬레이터가 떠 있으면 에뮬레이터를 끄고 서버를 띄운 뒤 에뮬레이터를 다시 켠다. 이때 에뮬레이터는 `emulator-5556`으로 뜬다.
+
+```powershell
+# 0. 저장소 폴더로 이동
+cd C:\Users\mingi\Work\0.Personal\vpn-practice
+
 # 1. 인증서 (certs/가 없을 때만. CA를 새로 만들면 앱을 다시 빌드해야 한다)
-bash scripts/make-certs.sh
+#    PowerShell의 bash는 WSL용이라 실패한다. Git Bash를 직접 지정한다.
+& "C:\Program Files\Git\bin\bash.exe" scripts/make-certs.sh
 
 # 2. 빌드와 테스트
-./gradlew assembleDebug testDebugUnitTest lintDebug :server:test :tunnel-protocol:test
+.\gradlew.bat assembleDebug testDebugUnitTest lintDebug :server:test :tunnel-protocol:test
 
-# 3. 서버 이미지와 실행
-./gradlew :server:installDist && docker build -t vpn-practice-server server
-MSYS_NO_PATHCONV=1 docker run -d --rm --name tunnel-server --cap-add NET_ADMIN --device /dev/net/tun \
-  -p 127.0.0.1:5555:5555 -v "$(pwd)/certs/server:/certs:ro" vpn-practice-server
-docker logs -f tunnel-server
+# 3. 서버 이미지와 실행 (에뮬레이터보다 먼저)
+.\gradlew.bat :server:installDist
+docker build -t vpn-practice-server server
+docker run -d --rm --name tunnel-server --cap-add NET_ADMIN --device /dev/net/tun `
+  -p 127.0.0.1:5555:5555 -v "${PWD}\certs\server:/certs:ro" vpn-practice-server
+docker logs -f tunnel-server   # 'tcp 5555 (TLS)'가 보이면 Ctrl+C로 빠져나온다. 서버는 계속 돈다
+# 끌 때: docker stop tunnel-server
 
-# 4. 앱 설치와 로그 (serial은 adb devices로 먼저 확인. emulator-5556일 때도 있다)
-adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
-adb -s emulator-5554 logcat -s PracticeVpn
+# 4. 에뮬레이터 실행과 앱 설치, 로그
+$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+Start-Process -FilePath "$env:LOCALAPPDATA\Android\Sdk\emulator\emulator.exe" -ArgumentList "-avd","Pixel_8" -WindowStyle Hidden
+& $adb devices                 # 에뮬레이터 serial 확인 (서버를 먼저 띄웠다면 emulator-5556)
+$emu = "emulator-5556"         # 위에서 본 serial로 바꾼다. 실기기도 붙어 있을 수 있으니 항상 지정한다
+& $adb -s $emu wait-for-device
+& $adb -s $emu install -r app\build\outputs\apk\debug\app-debug.apk
+& $adb -s $emu logcat -s PracticeVpn
 ```
+
+Git Bash를 쓴다면: 1은 `bash scripts/make-certs.sh`, 2·3의 `.\gradlew.bat`은 `./gradlew`, `docker run`은 앞에 `MSYS_NO_PATHCONV=1`을 붙이고 `-v "$(pwd)/certs/server:/certs:ro"`로 바꾼다. 줄 이음은 백틱 대신 `\`다.
 
 확인할 것:
 
@@ -234,7 +249,11 @@ adb -s emulator-5554 logcat -s PracticeVpn
 - 실패 시나리오: `-v` 경로를 `certs/wrong-ca/server`(`SSLHandshakeException`) 또는 `certs/wrong-san/server`(`SSLPeerUnverifiedException`)로 바꿔 띄우면 VPN이 "중지됨"으로 돌아간다
 - 어느 경우든 에뮬레이터의 일반 웹사이트는 열려야 한다
 
-에뮬레이터는 세션과 분리된 프로세스로 띄운다(사용자 CLAUDE.md 참고).
+자주 막히는 곳:
+
+- `execvpe(/bin/bash) failed`: PowerShell에서 `bash`를 쳐서 WSL의 bash가 실행된 것이다. 1번처럼 Git Bash 경로를 직접 지정한다.
+- `ports are not available ... 5555`: 에뮬레이터가 먼저 떠서 5555를 쓰고 있다. 위의 "순서 주의"대로 한다.
+- `scripts/make-certs.sh`, `certs/`를 못 찾는다: 저장소 폴더(0번)에서 실행하지 않은 것이다.
 
 ## 8. 알려진 한계와 다음 단계
 
